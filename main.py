@@ -166,11 +166,125 @@ class GameStats:
         print("\n" + "=" * 60)
 
 
-def play_tournament(env, human_player_idx=0, ai_strategy=None, auto_play=False):
+def play_single_match(env, human_player_idx, ai_strategy, bots):
+    """单场赛事：直到有人赢光所有筹码"""
+    starting_stack = env.starting_stack
+    hand_count = 0
+    ai_player = env.players[human_player_idx]
+
+    while True:
+        obs = env.reset_hand()
+        if obs is None:
+            # 找出赢家
+            winner = None
+            for p in env.players:
+                if p.stack > 0:
+                    winner = p
+                    break
+            if winner is None:
+                winner = ai_player
+            ai_won = (winner == ai_player)
+            return ai_won, hand_count, winner.name
+
+        hand_count += 1
+        is_done = False
+
+        while not is_done:
+            current_idx = env.current_player_idx
+
+            if current_idx == human_player_idx:
+                # AI玩家的行动
+                if ai_strategy:
+                    game_state = get_game_state(env, current_idx)
+                    valid_actions = [ActionType.FOLD, ActionType.CALL, ActionType.RAISE, ActionType.ALL_IN]
+                    action, amt = ai_strategy.get_action(game_state, valid_actions)
+                else:
+                    action, amt = ActionType.FOLD, 0
+            else:
+                # Bot玩家的行动
+                bot = bots.get(current_idx)
+                if bot:
+                    game_state = get_game_state(env, current_idx)
+                    valid_actions = [ActionType.FOLD, ActionType.CALL, ActionType.RAISE, ActionType.ALL_IN]
+                    action, amt = bot.get_action(game_state, valid_actions)
+                else:
+                    action, amt = ActionType.CALL, 0
+
+            env.step(action, raise_amount=amt)
+            is_done = env._is_done()
+
+
+def play_multi_match(env, human_player_idx=0, ai_strategy=None, max_matches=1000, silent=True):
+    """多场赛事模式：统计长期胜率
+
+    每场赛事：所有玩家初始200筹码，有人赢光所有人筹码 = 1场结束
+    统计：AI玩家的胜场数 / 总场数 = 长期胜率
+    """
+    print(f"\n🏆 === 多场赛事模式启动 === 🏆")
+    print(f"参数: 盲注 {env.sb_amount}/{env.bb_amount} | 初始筹码 {env.starting_stack} | 玩家总数 {env.num_players}")
+    print(f"🤖 AI策略: {ai_strategy.name if ai_strategy else 'None'}")
+    print(f"🎯 目标场数: {max_matches}")
+    print(f"📊 显示模式: {'静默' if silent else '详细'}")
+    print("=" * 60)
+
+    bots = {}
+    for i in range(env.num_players):
+        if i != human_player_idx:
+            bots[i] = get_strategy('simple')
+
+    matches_won = 0
+    matches_lost = 0
+    total_hands = 0
+    starting_stack = env.starting_stack
+
+    for match_num in range(1, max_matches + 1):
+        for p in env.players:
+            p.stack = starting_stack
+            p.is_active = True
+            p.is_all_in = False
+            p.is_folded = False
+            p.bet_this_street = 0
+            p.total_bet = 0
+            p.cards = []
+
+        ai_won, hands, winner_name = play_single_match(env, human_player_idx, ai_strategy, bots)
+        total_hands += hands
+
+        if ai_won:
+            matches_won += 1
+        else:
+            matches_lost += 1
+
+        win_rate = matches_won / match_num * 100
+        if not silent or match_num % max(1, max_matches // 20) == 0 or match_num == max_matches:
+            print(f"第 {match_num:5d}/{max_matches} 场 | 胜 {matches_won} | 负 {matches_lost} | "
+                  f"胜率 {win_rate:5.1f}% | 本场 {hands:4d}局 | 胜者: {winner_name}")
+
+    print("\n" + "=" * 60)
+    print("📊 多场赛事统计报告")
+    print("=" * 60)
+    total_matches = matches_won + matches_lost
+    final_win_rate = matches_won / total_matches * 100 if total_matches > 0 else 0
+    avg_hands = total_hands / total_matches if total_matches > 0 else 0
+
+    print(f"\n🏆 总场数: {total_matches}")
+    print(f"✅ 胜场: {matches_won}")
+    print(f"❌ 负场: {matches_lost}")
+    print(f"📈 胜率: {final_win_rate:.2f}%")
+    print(f"🎴 平均每场局数: {avg_hands:.1f}")
+    print(f"🃏 总局数: {total_hands}")
+    print("=" * 60)
+
+    return matches_won, total_matches
+
+
+def play_tournament(env, human_player_idx=0, ai_strategy=None, auto_play=False, max_hands=None):
     print(f"\n🏆 === 德州扑克深度博弈环境启动 === 🏆")
     print(f"参数: 盲注 {env.sb_amount}/{env.bb_amount} | 初始筹码 {env.starting_stack} | 玩家总数 {env.num_players}")
     if ai_strategy:
         print(f"🤖 AI策略: {ai_strategy.name}")
+    if max_hands:
+        print(f"🎯 目标局数: {max_hands}")
 
     stats = GameStats()
     stats.set_stacks(env.starting_stack, env.starting_stack)
@@ -324,6 +438,12 @@ def play_tournament(env, human_player_idx=0, ai_strategy=None, auto_play=False):
                 print(f"🎉 【{name}】 凭借 [{hand_type}] 赢得了 {amount} 筹码！")
             print("=" * 50)
 
+        if max_hands and hand_count >= max_hands:
+            stats.set_stacks(env.starting_stack, env.players[human_player_idx].stack)
+            print(f"\n📊 已完成 {max_hands} 局游戏")
+            stats.print_summary()
+            break
+
         if human.stack > 0 and not auto_play:
             input("\n按 回车键 (Enter) 开始下一局...")
         hand_count += 1
@@ -373,6 +493,27 @@ if __name__ == "__main__":
         except ValueError:
             print("请输入有效的数字。")
 
+    while True:
+        print("\n请选择游戏模式:")
+        print("  [1] 单场模式 - 无限局直到有人赢光所有筹码")
+        print("  [2] 多场赛事 - 指定场数，统计长期胜率")
+        print("  [3] 无限多场 - 一直玩到用户主动停止")
+        game_mode = input("请选择 (1/2/3): ").strip()
+        if game_mode in ['1', '2', '3']:
+            break
+        print("请输入 1、2 或 3")
+
+    max_matches = None
+    if game_mode == '2':
+        while True:
+            try:
+                max_matches = int(input("请输入要进行的场数: ").strip())
+                if max_matches > 0:
+                    break
+                print("请输入大于 0 的数字。")
+            except ValueError:
+                print("请输入有效的数字。")
+
     STARTING_STACK = 200
     SMALL_BLIND = 1
     BIG_BLIND = 2
@@ -389,4 +530,13 @@ if __name__ == "__main__":
         starting_stack=STARTING_STACK
     )
 
-    play_tournament(env, human_player_idx=0, ai_strategy=ai_strategy, auto_play=(ai_strategy is not None))
+    if game_mode == '1':
+        play_tournament(env, human_player_idx=0, ai_strategy=ai_strategy, auto_play=(ai_strategy is not None), max_hands=None)
+    elif game_mode == '2':
+        play_multi_match(env, human_player_idx=0, ai_strategy=ai_strategy, max_matches=max_matches, silent=False)
+    else:
+        print("\n开始无限多场赛事模式，按 Ctrl+C 停止...")
+        try:
+            play_multi_match(env, human_player_idx=0, ai_strategy=ai_strategy, max_matches=99999999, silent=True)
+        except KeyboardInterrupt:
+            print("\n\n已停止多场赛事模式")
